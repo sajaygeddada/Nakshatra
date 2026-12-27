@@ -68,54 +68,181 @@ async function sync() {
   }
 }
 
+const day = (d = new Date()) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const make = (type, data, id = crypto.randomUUID()) => save({ id, type, data, deleted: false });
+const rupees = n => '₹' + n.toLocaleString('en-IN');
+const field = (id, placeholder, props = {}) => el('input', { id, className: 'draft', placeholder, ariaLabel: placeholder, ...props });
+const del = item => el('button', { textContent: '✕', ariaLabel: 'Delete', onclick: () => save({ ...item, deleted: true }) });
+const row = (...kids) => el('div', { className: 'row' }, ...kids);
+const btn = (textContent, onclick, className = '') => el('button', { textContent, onclick, className });
+function onEnter(input, fn) {
+  input.onkeydown = e => { if (e.key === 'Enter') fn(); };
+}
+function streak(days) {
+  const d = new Date(); let n = 0;
+  if (!days.includes(day(d))) d.setDate(d.getDate() - 1);
+  while (days.includes(day(d))) { n++; d.setDate(d.getDate() - 1); }
+  return n;
+}
+
+const MORE = ['journal', 'goals', 'calendar', 'trackers', 'settings'];
+const cap = t => t[0].toUpperCase() + t.slice(1);
+const pick = (id, options) => el('select', { id, className: 'draft', ariaLabel: id }, ...options.map(o => el('option', { value: o, textContent: cap(o) })));
+// next date on or after today for a one-off, monthly or yearly event
+function nextDate({ date, repeat }) {
+  if (repeat === 'never') return date;
+  const [y, m, d] = date.split('-').map(Number), step = repeat === 'monthly' ? 1 : 12;
+  for (let k = 0; ; k += step) {
+    const last = new Date(y, m + k, 0).getDate();
+    const next = day(new Date(y, m - 1 + k, Math.min(d, last)));
+    if (next >= day()) return next;
+  }
+}
+
 async function render() {
-  // keep what you're typing when a background sync redraws
-  const typed = $('#new')?.value, focused = document.activeElement?.id === 'new';
+  // keep half-typed text when a background sync redraws
+  const drafts = [...document.querySelectorAll('.draft')].map(i => [i.id, i.value]);
+  const focused = document.activeElement?.id;
   const items = (await all()).filter(i => !i.deleted);
-  const tasks = items.filter(i => i.type === 'task').sort((a, b) => a.data.at - b.data.at);
-  const view = $('#view'); view.replaceChildren();
-  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  const of = type => items.filter(i => i.type === type).sort((a, b) => a.data.at - b.data.at);
+  const tasks = of('task'), habits = of('habit'), today = day();
+  const dayId = '00000000-0000-4000-8000-0000' + today.replaceAll('-', '');
+  const health = items.find(i => i.id === dayId)?.data || { water: 0, steps: 0, sleep: 0, mood: '', at: Date.now() };
+  const setHealth = change => make('day', { ...health, ...change }, dayId);
+  const money = of('money').filter(m => m.data.date.startsWith(today.slice(0, 7)));
+  const sum = kind => money.filter(m => m.data.kind === kind).reduce((n, m) => n + m.data.amount, 0);
+  const view = $('#view'), out = [];
+  const upcoming = of('event').map(e => ({ e, on: nextDate(e.data) })).filter(x => x.on >= today).sort((a, b) => a.on.localeCompare(b.on));
+  const title = t => out.push(el('h1', { textContent: t }));
+  const adder = (input, add) => { onEnter(input, add); out.push(row(input, btn('Add', add, 'primary'))); };
+  const text = (input, fn) => () => { const v = input.value.trim(); if (v) { input.value = ''; fn(v); } };
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === (MORE.includes(tab) ? 'more' : tab)));
+
   if (tab === 'home') {
-    const done = tasks.filter(t => t.data.done).length;
+    const stars = [...tasks.map(t => t.data.done), ...habits.map(h => h.data.days.includes(today))];
     const sky = el('div', { className: 'sky' });
-    tasks.slice(0, 27).forEach((t, i) => {
-      const s = el('span', { className: 'star' + (t.data.done ? ' lit' : '') });
+    stars.slice(-27).forEach((lit, i) => {
+      const s = el('span', { className: 'star' + (lit ? ' lit' : '') });
       s.style.left = (i * 37 + 8) % 92 + '%'; s.style.top = (i * 53 + 20) % 85 + '%';
       sky.append(s);
     });
-    view.append(el('h1', { textContent: 'Your sky' }), sky,
-      el('p', { textContent: tasks.length ? `${done} of ${tasks.length} stars lit` : 'Add a task to place your first star.' }));
+    title('Your sky');
+    out.push(sky, el('p', { textContent: stars.length ? `${stars.filter(Boolean).length} of ${stars.length} stars lit` : 'Add a task or habit to place your first star.' }),
+      el('p', { textContent: `Water ${health.water} ml, steps ${health.steps}, spent this month ${rupees(sum('expense'))}` }));
+    upcoming.slice(0, 3).forEach(({ e, on }) => out.push(el('p', { textContent: `${on}: ${e.data.text}` })));
   } else if (tab === 'tasks') {
-    const input = el('input', { id: 'new', placeholder: 'New task', ariaLabel: 'New task', value: typed || '' });
-    const add = () => {
-      const text = input.value.trim(); if (!text) return;
-      input.value = '';
-      save({ id: crypto.randomUUID(), type: 'task', data: { text, done: false, at: Date.now() }, deleted: false });
+    title('Tasks');
+    const i = field('new-task', 'New task');
+    adder(i, text(i, v => make('task', { text: v, done: false, at: Date.now() })));
+    tasks.forEach(t => out.push(el('div', { className: 'row' + (t.data.done ? ' done' : '') },
+      btn((t.data.done ? '★ ' : '☆ ') + t.data.text, () => save({ ...t, data: { ...t.data, done: !t.data.done } }), 'text'), del(t))));
+  } else if (tab === 'habits') {
+    title('Habits');
+    const i = field('new-habit', 'New habit');
+    adder(i, text(i, v => make('habit', { text: v, days: [], at: Date.now() })));
+    habits.forEach(h => {
+      const done = h.data.days.includes(today);
+      const days = done ? h.data.days.filter(d => d !== today) : [...h.data.days, today];
+      out.push(row(btn(`${done ? '★' : '☆'} ${h.data.text} (streak ${streak(h.data.days)})`,
+        () => save({ ...h, data: { ...h.data, days } }), 'text'), del(h)));
+    });
+  } else if (tab === 'health') {
+    title('Health today');
+    out.push(el('p', { textContent: `Water: ${health.water} ml` }),
+      row(btn('−250', () => setHealth({ water: Math.max(0, health.water - 250) })),
+        btn('+250 ml', () => setHealth({ water: health.water + 250 }), 'primary')));
+    for (const [key, label] of [['steps', 'Steps'], ['sleep', 'Sleep hours']]) {
+      const i = field(key, label, { type: 'number', min: 0, value: health[key] || '' });
+      const set = () => setHealth({ [key]: Math.max(0, Number(i.value) || 0) });
+      onEnter(i, set);
+      out.push(el('p', { textContent: label }), row(i, btn('Save', set)));
+    }
+    out.push(el('p', { textContent: 'Mood' }), row(...['😣', '🙁', '😐', '🙂', '😄'].map(m =>
+      btn(m, () => setHealth({ mood: m }), health.mood === m ? 'primary' : ''))));
+  } else if (tab === 'money') {
+    title('Money this month');
+    out.push(el('p', { textContent: `Income ${rupees(sum('income'))}, spent ${rupees(sum('expense'))}, left ${rupees(sum('income') - sum('expense'))}` }));
+    const amount = field('amount', 'Amount', { type: 'number', min: 0 });
+    const note = field('note', 'What for?');
+    const add = kind => () => {
+      const n = Number(amount.value); if (!(n > 0)) return;
+      const data = { kind, amount: n, text: note.value.trim() || kind, date: today, at: Date.now() };
+      amount.value = note.value = ''; make('money', data);
     };
-    input.onkeydown = e => e.key === 'Enter' && add();
-    view.append(el('h1', { textContent: 'Tasks' }),
-      el('div', { className: 'row' }, input, el('button', { className: 'primary', textContent: 'Add', onclick: add })));
-    tasks.forEach(t => view.append(el('div', { className: 'row' + (t.data.done ? ' done' : '') },
-      el('button', { className: 'text', textContent: (t.data.done ? '★ ' : '☆ ') + t.data.text,
-        onclick: () => save({ ...t, data: { ...t.data, done: !t.data.done } }) }),
-      el('button', { textContent: '✕', ariaLabel: 'Delete task', onclick: () => save({ ...t, deleted: true }) }))));
-    if (focused) input.focus();
+    out.push(row(amount), row(note), row(btn('Add expense', add('expense'), 'primary'), btn('Add income', add('income'))));
+    money.reverse().forEach(m => out.push(row(el('span', { className: 'text',
+      textContent: `${m.data.text}: ${m.data.kind === 'income' ? '+' : '−'}${rupees(m.data.amount)}` }), del(m))));
+  } else if (tab === 'journal') {
+    title('Journal');
+    const i = field('entry', 'Something about today');
+    adder(i, text(i, v => make('journal', { text: v, date: today, at: Date.now() })));
+    of('journal').reverse().forEach(j => out.push(row(el('span', { className: 'text', textContent: `${j.data.date}: ${j.data.text}` }), del(j))));
+  } else if (tab === 'more') {
+    title('More');
+    out.push(...MORE.map(t => row(btn(cap(t), () => { tab = t; render(); }, 'text'))));
+  } else if (tab === 'goals') {
+    title('Goals');
+    const i = field('new-goal', 'New goal');
+    adder(i, text(i, v => make('goal', { text: v, steps: [], at: Date.now() })));
+    of('goal').forEach(g => {
+      const steps = g.data.steps, pct = steps.length ? Math.round(100 * steps.filter(x => x.done).length / steps.length) : 0;
+      const update = next => save({ ...g, data: { ...g.data, steps: next } });
+      out.push(row(el('strong', { className: 'text', textContent: `${g.data.text}: ${pct}%` }), del(g)),
+        el('progress', { max: 100, value: pct }));
+      steps.forEach((x, n) => out.push(row(btn((x.done ? '★ ' : '☆ ') + x.text,
+        () => update(steps.map((y, k) => k === n ? { ...y, done: !y.done } : y)), 'text'))));
+      const m = field('step-' + g.id, 'Add a milestone');
+      adder(m, text(m, v => update([...steps, { text: v, done: false }])));
+    });
+  } else if (tab === 'calendar') {
+    title('Calendar');
+    const name = field('event-name', 'Event, bill or birthday');
+    const date = field('event-date', 'Date', { type: 'date', value: today });
+    const repeat = pick('repeat', ['never', 'monthly', 'yearly']);
+    const add = () => {
+      const v = name.value.trim(); if (!v || !date.value) return;
+      name.value = '';
+      make('event', { text: v, date: date.value, repeat: repeat.value, at: Date.now() });
+    };
+    onEnter(name, add);
+    out.push(row(name), row(date, repeat), row(btn('Add', add, 'primary')));
+    upcoming.forEach(({ e, on }) => out.push(row(el('span', { className: 'text', textContent: `${on}: ${e.data.text}` }), del(e))));
+  } else if (tab === 'trackers') {
+    title('My trackers');
+    const name = field('tracker-name', 'Track anything, e.g. Pages read');
+    const kind = pick('kind', ['number', 'check', 'text']);
+    const add = text(name, v => make('tracker', { text: v, kind: kind.value, log: {}, at: Date.now() }));
+    onEnter(name, add);
+    out.push(row(name), row(kind, btn('Create', add, 'primary')));
+    of('tracker').forEach(t => {
+      const { log, kind } = t.data, now = log[today];
+      const set = v => save({ ...t, data: { ...t.data, log: { ...log, [today]: v } } });
+      out.push(row(el('strong', { className: 'text', textContent: t.data.text }), del(t)));
+      if (kind === 'check') out.push(row(btn(now ? '★ Done today' : '☆ Mark done', () => set(!now), 'text')));
+      else {
+        const i = field('log-' + t.id, 'Today', { type: kind, value: now ?? '' });
+        const keep = () => { if (i.value !== '') set(kind === 'number' ? Number(i.value) : i.value); };
+        onEnter(i, keep);
+        out.push(row(i, btn('Save', keep)));
+      }
+      const past = Object.keys(log).filter(d => d < today).sort().slice(-5);
+      if (past.length) out.push(el('p', { textContent: past.map(d => `${d.slice(5)}: ${log[d]}`).join(', ') }));
+    });
   } else {
-    const themes = el('div', { className: 'themes' }, ...['cosmic', 'aurora', 'sakura', 'amoled', 'paper'].map(n =>
-      el('button', { textContent: n[0].toUpperCase() + n.slice(1), onclick: () => setTheme(n) })));
-    view.append(el('h1', { textContent: 'Settings' }), themes,
-      el('p', {}, el('button', { textContent: 'Export backup', onclick: () => {
-        const a = el('a', { download: 'nakshatra-backup.json',
-          href: URL.createObjectURL(new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' })) });
-        a.click();
-      } })));
-    if (sb) view.append(el('button', { className: 'primary', textContent: session ? 'Sign out' : 'Sign in with Google',
-      onclick: async () => {
-        if (!session) return sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin } });
-        if ((await all()).some(i => i.dirty)) return status('Sync your changes before signing out.');
-        await sb.auth.signOut(); localStorage.removeItem('uid'); location.reload();
-      } }));
+    title('Settings');
+    out.push(el('div', { className: 'themes' }, ...['cosmic', 'aurora', 'sakura', 'amoled', 'paper'].map(n =>
+      btn(n[0].toUpperCase() + n.slice(1), () => setTheme(n)))),
+      el('p', {}, btn('Export backup', () => el('a', { download: 'nakshatra-backup.json',
+        href: URL.createObjectURL(new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' })) }).click())));
+    if (sb) out.push(btn(session ? 'Sign out' : 'Sign in with Google', async () => {
+      if (!session) return sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin } });
+      if ((await all()).some(i => i.dirty)) return status('Sync your changes before signing out.');
+      await sb.auth.signOut(); localStorage.removeItem('uid'); location.reload();
+    }, 'primary'));
   }
+  view.replaceChildren(...out);
+  for (const [id, v] of drafts) { const i = document.getElementById(id); if (i && (v || id === focused)) i.value = v; }
+  if (focused) document.getElementById(focused)?.focus();
 }
 const setTheme = n => { document.documentElement.dataset.theme = n; localStorage.setItem('theme', n); };
 
