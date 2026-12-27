@@ -137,8 +137,6 @@ function planet(level) {
 
 async function render() {
   // keep half-typed text when a background sync redraws
-  const drafts = [...document.querySelectorAll('.draft')].map(i => [i.id, i.value]);
-  const focused = document.activeElement?.id;
   const everything = await all(), items = everything.filter(i => !i.deleted);
   const { xp, level, badges } = score(everything);
   const stage = STAGES[Math.min(level, STAGES.length) - 1];
@@ -170,6 +168,8 @@ async function render() {
       sky.append(s);
     });
     title('Your sky');
+    if (sb && !session) out.push(btn('Sign in with Google', () =>
+      sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin } }), 'primary'));
     sky.append(planet(level));
     out.push(sky, el('p', {}, el('strong', { textContent: `Level ${level}: ${stage}, ${xp} XP` })),
       el('progress', { max: 100, value: xp % 100 }), el('p', { textContent: stars.length ? `${stars.filter(Boolean).length} of ${stars.length} stars lit` : 'Add a task or habit to place your first star.' }),
@@ -292,6 +292,8 @@ async function render() {
       await sb.auth.signOut(); localStorage.removeItem('uid'); location.reload();
     }, 'primary'));
   }
+  const drafts = [...document.querySelectorAll('.draft')].map(i => [i.id, i.value]);
+  const focused = document.activeElement?.id;
   view.replaceChildren(...out);
   for (const [id, v] of drafts) { const i = document.getElementById(id); if (i && (v || id === focused)) i.value = v; }
   if (focused) document.getElementById(focused)?.focus();

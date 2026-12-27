@@ -28,3 +28,14 @@ select{font:inherit;color:inherit;background:var(--card);border:0;border-radius:
 progress{width:100%;accent-color:var(--accent)}
 .planet{position:absolute;inset:0;margin:auto;width:150px;height:150px;pointer-events:none}
 .planet svg{width:100%;height:100%}
+/* phone: bar on top */
+body{padding-bottom:calc(24px + env(safe-area-inset-bottom));padding-top:calc(60px + env(safe-area-inset-top))}
+nav{top:0;bottom:auto;padding:env(safe-area-inset-top) 0 0;z-index:5}
+nav button{min-height:56px}
+/* laptop: bar on the left */
+@media(min-width:700px){
+  body{padding:0 0 24px 180px}
+  nav{right:auto;bottom:0;width:180px;flex-direction:column;gap:4px;padding:16px 10px}
+  nav button{flex:0 0 auto;border-radius:12px;min-height:48px;padding:0 16px;text-align:left;font-size:1rem}
+  nav .on{background:var(--bg)}
+}
