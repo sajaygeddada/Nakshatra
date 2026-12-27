@@ -85,7 +85,8 @@ function streak(days) {
   return n;
 }
 
-const MORE = ['journal', 'goals', 'calendar', 'trackers', 'settings'];
+let healthQueue = Promise.resolve();
+const MORE = ['planet', 'journal', 'goals', 'calendar', 'trackers', 'settings'];
 const cap = t => t[0].toUpperCase() + t.slice(1);
 const pick = (id, options) => el('select', { id, className: 'draft', ariaLabel: id }, ...options.map(o => el('option', { value: o, textContent: cap(o) })));
 // next date on or after today for a one-off, monthly or yearly event
@@ -99,16 +100,58 @@ function nextDate({ date, repeat }) {
   }
 }
 
+const STAGES = ['Barren rock', 'Atmosphere', 'Oceans', 'Vegetation', 'Civilisation', 'Future cities'];
+// XP is worked out from your entries, so it syncs with no extra tables
+function score(all) {
+  const live = all.filter(i => !i.deleted), of = t => live.filter(i => i.type === t);
+  const n = {
+    tasks: all.filter(i => i.type === 'task' && i.data.done).length,
+    habits: of('habit').reduce((a, h) => a + h.data.days.length, 0),
+    journal: of('journal').length,
+    steps: of('goal').reduce((a, g) => a + g.data.steps.filter(x => x.done).length, 0),
+    logs: of('tracker').reduce((a, t) => a + Object.values(t.data.log).filter(Boolean).length, 0),
+    water: of('day').filter(d => d.data.water >= 2000).length
+  };
+  const xp = n.tasks * 10 + n.habits * 5 + n.journal * 10 + n.steps * 20 + n.logs * 5 + n.water * 10;
+  const badges = [
+    ['First star: finish a task', n.tasks >= 1], ['Task hero: finish 50 tasks', n.tasks >= 50],
+    ['Consistent: 30 habit ticks', n.habits >= 30], ['Reflective: 7 journal entries', n.journal >= 7],
+    ['Climber: 10 milestones', n.steps >= 10], ['Hydrated: 2 L on 7 days', n.water >= 7]
+  ];
+  return { xp, level: Math.floor(xp / 100) + 1, badges };
+}
+// drawn from fixed numbers only, never from typed text
+function planet(level) {
+  const has = n => level >= n ? '' : 'display:none';
+  const box = el('div', { className: 'planet' });
+  box.innerHTML = `<svg viewBox="0 0 120 120" role="img" aria-label="Your planet at level ${level}">
+    <circle cx="60" cy="60" r="52" fill="#7fd4ff" opacity=".25" style="${has(2)}"/>
+    <circle cx="60" cy="60" r="42" fill="${level >= 3 ? '#2477c9' : '#8b7d73'}"/>
+    <g fill="#6f625a" style="${level >= 3 ? 'display:none' : ''}"><circle cx="45" cy="48" r="8"/><circle cx="74" cy="72" r="11"/></g>
+    <path d="M32 40q20-18 34-4t-8 22q-24 8-26-18zM66 72q22-12 28 2-10 24-28 22z" fill="${level >= 4 ? '#43a867' : '#b59a72'}" style="${has(3)}"/>
+    <g fill="#ffd966" style="${has(5)}"><path d="M44 42h4v10h-4zM50 36h5v16h-5zM74 78h4v10h-4zM80 74h5v14h-5z"/></g>
+    <ellipse cx="60" cy="60" rx="58" ry="16" fill="none" stroke="#ffc857" stroke-width="2" transform="rotate(-18 60 60)" style="${has(6)}"/>
+  </svg>`;
+  return box;
+}
+
 async function render() {
   // keep half-typed text when a background sync redraws
   const drafts = [...document.querySelectorAll('.draft')].map(i => [i.id, i.value]);
   const focused = document.activeElement?.id;
-  const items = (await all()).filter(i => !i.deleted);
+  const everything = await all(), items = everything.filter(i => !i.deleted);
+  const { xp, level, badges } = score(everything);
+  const stage = STAGES[Math.min(level, STAGES.length) - 1];
   const of = type => items.filter(i => i.type === type).sort((a, b) => a.data.at - b.data.at);
   const tasks = of('task'), habits = of('habit'), today = day();
   const dayId = '00000000-0000-4000-8000-0000' + today.replaceAll('-', '');
   const health = items.find(i => i.id === dayId)?.data || { water: 0, steps: 0, sleep: 0, mood: '', at: Date.now() };
-  const setHealth = change => make('day', { ...health, ...change }, dayId);
+  const setHealth = change => healthQueue = healthQueue.then(async () => {
+    // read the latest saved values, so quick taps don't overwrite each other
+    const saved = await req(store('readonly').get(dayId));
+    const now = saved && !saved.deleted ? saved.data : health;
+    await make('day', { ...now, ...(typeof change === 'function' ? change(now) : change) }, dayId);
+  });
   const money = of('money').filter(m => m.data.date.startsWith(today.slice(0, 7)));
   const sum = kind => money.filter(m => m.data.kind === kind).reduce((n, m) => n + m.data.amount, 0);
   const view = $('#view'), out = [];
@@ -127,7 +170,9 @@ async function render() {
       sky.append(s);
     });
     title('Your sky');
-    out.push(sky, el('p', { textContent: stars.length ? `${stars.filter(Boolean).length} of ${stars.length} stars lit` : 'Add a task or habit to place your first star.' }),
+    sky.append(planet(level));
+    out.push(sky, el('p', {}, el('strong', { textContent: `Level ${level}: ${stage}, ${xp} XP` })),
+      el('progress', { max: 100, value: xp % 100 }), el('p', { textContent: stars.length ? `${stars.filter(Boolean).length} of ${stars.length} stars lit` : 'Add a task or habit to place your first star.' }),
       el('p', { textContent: `Water ${health.water} ml, steps ${health.steps}, spent this month ${rupees(sum('expense'))}` }));
     upcoming.slice(0, 3).forEach(({ e, on }) => out.push(el('p', { textContent: `${on}: ${e.data.text}` })));
   } else if (tab === 'tasks') {
@@ -149,8 +194,8 @@ async function render() {
   } else if (tab === 'health') {
     title('Health today');
     out.push(el('p', { textContent: `Water: ${health.water} ml` }),
-      row(btn('−250', () => setHealth({ water: Math.max(0, health.water - 250) })),
-        btn('+250 ml', () => setHealth({ water: health.water + 250 }), 'primary')));
+      row(btn('−250', () => setHealth(h => ({ water: Math.max(0, h.water - 250) }))),
+        btn('+250 ml', () => setHealth(h => ({ water: h.water + 250 })), 'primary')));
     for (const [key, label] of [['steps', 'Steps'], ['sleep', 'Sleep hours']]) {
       const i = field(key, label, { type: 'number', min: 0, value: health[key] || '' });
       const set = () => setHealth({ [key]: Math.max(0, Number(i.value) || 0) });
@@ -177,6 +222,13 @@ async function render() {
     const i = field('entry', 'Something about today');
     adder(i, text(i, v => make('journal', { text: v, date: today, at: Date.now() })));
     of('journal').reverse().forEach(j => out.push(row(el('span', { className: 'text', textContent: `${j.data.date}: ${j.data.text}` }), del(j))));
+  } else if (tab === 'planet') {
+    title('My planet');
+    out.push(el('div', { className: 'sky' }, planet(level)),
+      el('p', { textContent: `Level ${level}: ${stage}. ${100 - xp % 100} XP to level ${level + 1}.` }),
+      el('progress', { max: 100, value: xp % 100 }),
+      el('p', { textContent: 'Task 10 XP, habit 5, journal 10, milestone 20, tracker log 5, 2 L water 10.' }),
+      ...badges.map(([name, got]) => el('p', { textContent: (got ? '🏆 ' : '🔒 ') + name })));
   } else if (tab === 'more') {
     title('More');
     out.push(...MORE.map(t => row(btn(cap(t), () => { tab = t; render(); }, 'text'))));
