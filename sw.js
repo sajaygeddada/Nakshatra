@@ -1,5 +1,5 @@
-const CACHE = 'nakshatra-1';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.json', 'icon.svg',
+const CACHE = 'nakshatra-3';
+const FILES = ['./', 'index.html', 'style.css', 'core.js', 'views-main.js', 'views-money.js', 'views-learn.js', 'views-life.js', 'views-extra.js', 'main.js', 'config.js', 'manifest.json', 'icon.svg',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => skipWaiting())));
 self.addEventListener('fetch', e => {
